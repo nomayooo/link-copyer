@@ -35,14 +35,18 @@ notification shows what was copied:
 
 ## How it decides the link is "final"
 
-- The page has finished loading and its address has not changed for **3
-  seconds**. This catches delayed and JavaScript redirects.
+- **The link left its starting site** (for example `site-a.com` →
+  `site-b.com`): the address is copied **0.5 seconds** after it arrives,
+  without waiting for the page to load. Subdomains count as the same site.
+- **Still on the same site**: the page has finished loading and its address
+  has not changed for **3 seconds**. This catches delayed and JavaScript
+  redirects.
 - While a Cloudflare "Just a moment..." page is showing, it keeps waiting.
 - If the page opens a new tab or popup, the extension follows that one.
 - After **20 seconds** it stops and copies the last address it saw.
 
-You can change the timings at the top of `background.js` (`SETTLE_MS` and
-`TIMEOUT_MS`), then click the reload icon on the extension's card.
+You can change the timings at the top of `background.js` (`SETTLE_MS`,
+`LEFT_SITE_SETTLE_MS` and `TIMEOUT_MS`), then click the reload icon on the extension's card.
 
 ## Limits
 
@@ -51,6 +55,10 @@ You can change the timings at the top of `background.js` (`SETTLE_MS` and
   normally once to pass the check, then try again.
 - Link gates that need you to click a button ("Continue", "Get link") stop at
   that page, since nothing clicks it.
+- A chain that crosses sites and then redirects again with JavaScript (for
+  example a shortener on one site that leads to an "interstitial" page on
+  another) stops at that second site. Raise `LEFT_SITE_SETTLE_MS` if this
+  happens to you.
 - Sites that open a popup with no click are usually stopped by the browser's
   popup blocker, so that popup isn't followed.
 

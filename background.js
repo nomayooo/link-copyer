@@ -1,9 +1,10 @@
 // Link Copyer: open a link in a background tab, let the browser follow every
 // redirect (and pass any Cloudflare check), then copy where it ends up.
 
-const SETTLE_MS = 3000;   // URL must stay unchanged this long after the page loads
+const SETTLE_MS = 3000;   // same site: URL must stay unchanged this long after the page loads
+const LEFT_SITE_SETTLE_MS = 500; // other site: URL must stay unchanged this long (page load not needed)
 const TIMEOUT_MS = 20000; // give up waiting after this and copy the last URL seen
-const POLL_MS = 250;
+const POLL_MS = 100;
 
 // Titles of Cloudflare "checking your browser" pages. While one of these is
 // showing, the URL looks stable but the real redirect hasn't happened yet.
@@ -77,8 +78,10 @@ async function resolveFinalUrl(startUrl) {
     tabs: new Set(),        // every tab this job opened or that was opened from it
     current: null,          // the tab being followed
     seen: new Set([startUrl]), // every URL the chain touched (for matching downloads)
+    startSite: siteOf(startUrl),
     started: now,
-    quietSince: now,
+    quietSince: now,     // last time the URL changed or the page was busy
+    urlChangedAt: now,   // last time the URL changed
     done: false,
   };
 
@@ -127,11 +130,30 @@ async function poll(job) {
     job.url = tab.url;
     job.seen.add(tab.url);
     job.quietSince = now;
+    job.urlChangedAt = now;
   }
-  if (tab.status !== 'complete' || isChallengePage(tab)) job.quietSince = now;
+  const challenge = isChallengePage(tab);
+  if (tab.status !== 'complete' || challenge) job.quietSince = now;
+
+  // Once the link has left its starting site, the redirect has happened:
+  // copy it without waiting for the new page to finish loading.
+  const leftSite = !challenge && siteOf(job.url) !== job.startSite;
+  if (leftSite && now - job.urlChangedAt >= LEFT_SITE_SETTLE_MS) return job.finish('settled');
 
   if (now - job.quietSince >= SETTLE_MS) return job.finish('settled');
   if (now - job.started >= TIMEOUT_MS) return job.finish('timeout');
+}
+
+// Rough "registrable domain": sub.example.com and www.example.com both give
+// example.com, and a.example.co.uk gives example.co.uk.
+function siteOf(url) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch { return ''; }
+  if (/^[\d.]+$|:/.test(host)) return host; // IP address
+  const parts = host.split('.');
+  const n = parts.length >= 3 && parts.at(-1).length === 2
+    && /^(co|com|net|org|gov|edu|ac|ne|or)$/.test(parts.at(-2)) ? 3 : 2;
+  return parts.slice(-n).join('.');
 }
 
 function isChallengePage(tab) {
@@ -163,7 +185,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
     job.url = d.url;
     job.seen.add(d.url);
   }
-  job.quietSince = Date.now();
+  job.quietSince = job.urlChangedAt = Date.now();
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
