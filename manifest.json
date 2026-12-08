@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Link Copyer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Right-click a link to follow its redirects (Cloudflare checks included) and copy the final URL.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -11,7 +11,10 @@
     "downloads",
     "offscreen",
     "clipboardWrite",
-    "notifications"
+    "notifications",
+    "activeTab",
+    "scripting",
+    "storage"
   ],
   "background": {
     "service_worker": "background.js"
@@ -30,5 +33,18 @@
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "commands": {
+    "copy-final-url-from-page": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+C",
+        "mac": "Command+Shift+C"
+      },
+      "description": "Find the link on this page with your CSS selector and copy its final URL"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   }
 }

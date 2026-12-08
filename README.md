@@ -22,6 +22,36 @@ the top right).
 - **Right-click a link → Copy final URL.**
 - **Click the toolbar button** to do the same for the current tab's address.
 
+### Keyboard shortcut with a CSS selector
+
+Press **Ctrl+Shift+C** on a page. The extension finds the link on that page
+matching the CSS selector you set for the site, then copies its final address
+the same way.
+
+Set the selectors on the options page: right-click the toolbar button →
+**Options** (or **Extension options**). Add one rule per site, for example:
+
+| Site | CSS selector |
+| --- | --- |
+| `supjav.com` | `a.btn-download` |
+| *(empty)* | `a[href*="download"]` |
+
+- A rule with an empty **Site** applies to every site without a rule of its own.
+- `example.com` also covers its subdomains, such as `www.example.com`.
+- If the selector matches a button, image or text instead of a link, the
+  nearest link around or inside it is used, or else its `data-href` /
+  `data-url` attribute.
+- If more than one element matches, the first one on the page is used.
+
+To find a selector: right-click the link → **Inspect**, then right-click the
+highlighted element in DevTools → **Copy** → **Copy selector**.
+
+**If Ctrl+Shift+C doesn't work:** the browser uses that key for Inspect
+element and won't give it to an extension by default. Open
+`edge://extensions/shortcuts` (or **Change shortcut** in the options), click
+the pencil next to *Find the link on this page...*, and press Ctrl+Shift+C or
+any other keys. If you chose a key you'd rather not lose, pick another.
+
 The button shows `…` while a link is being resolved. When it's done, a
 notification shows what was copied:
 
@@ -65,7 +95,8 @@ You can change the timings at the top of `background.js` (`SETTLE_MS`,
 ## Files
 
 - `manifest.json`: extension manifest (Manifest V3).
-- `background.js`: the context menu, the redirect tracking and the downloads handling.
+- `background.js`: the context menu, shortcut, redirect tracking and downloads handling.
+- `options.html`, `options.js`: the options page with the CSS selector rules.
 - `offscreen.html`, `offscreen.js`: a hidden page for writing to the clipboard,
   which Manifest V3 requires.
 - `icons/`: toolbar and notification icons.

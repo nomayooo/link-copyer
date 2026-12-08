@@ -21,16 +21,32 @@ const CHALLENGE_TITLES = [
 ];
 
 const MENU_ID = 'copy-final-url';
+const SHORTCUT_NOTICE_ID = 'shortcut-not-set';
 const jobs = new Set();
 
 const isWebUrl = (url) => /^https?:\/\//i.test(url || '');
 
 // ---- Entry points ----------------------------------------------------------
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU_ID, title: 'Copy final URL', contexts: ['link'] });
   });
+  // The browser silently refuses a default shortcut it already uses itself
+  // (Ctrl+Shift+C is Inspect element), so say so instead of failing quietly.
+  const cmd = (await chrome.commands.getAll()).find((c) => c.name === 'copy-final-url-from-page');
+  if (cmd && !cmd.shortcut) {
+    chrome.notifications.create(SHORTCUT_NOTICE_ID, {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: 'Link Copyer: no keyboard shortcut set',
+      message: 'The browser kept Ctrl+Shift+C for itself. Click here to choose a shortcut and set your CSS selectors.',
+    });
+  }
+});
+
+chrome.notifications.onClicked.addListener((id) => {
+  if (id === SHORTCUT_NOTICE_ID) chrome.runtime.openOptionsPage();
 });
 
 chrome.contextMenus.onClicked.addListener((info) => {
@@ -38,6 +54,81 @@ chrome.contextMenus.onClicked.addListener((info) => {
 });
 
 chrome.action.onClicked.addListener((tab) => run(tab.url));
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== 'copy-final-url-from-page') return;
+  tab ??= (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  runFromSelector(tab);
+});
+
+// ---- Shortcut: find the link with the site's CSS selector -------------------
+
+async function runFromSelector(tab) {
+  if (!tab?.id || !isWebUrl(tab.url)) {
+    notify('Nothing to copy here', 'The shortcut works on web pages only.');
+    return;
+  }
+  const rule = await ruleFor(tab.url);
+  if (!rule) {
+    notify('No CSS selector for this site',
+      `Add one for ${new URL(tab.url).hostname} in the extension's options.`);
+    return;
+  }
+  let found;
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: findHref,
+      args: [rule.selector],
+    });
+    found = res?.result;
+  } catch (err) {
+    notify('Could not read this page', String(err?.message || err));
+    return;
+  }
+  if (!found?.href) {
+    notify('Selector found no link', found?.error || 'No result from the page.');
+    return;
+  }
+  run(found.href);
+}
+
+// The first rule whose site matches the page wins; a rule with no site
+// applies to every site that has no rule of its own.
+async function ruleFor(url) {
+  const { rules = [] } = await chrome.storage.sync.get('rules');
+  const host = new URL(url).hostname.toLowerCase();
+  const usable = rules.filter((r) => r.selector?.trim());
+  const matches = (site) => {
+    const s = normalizeSite(site);
+    return host === s || host.endsWith('.' + s);
+  };
+  return usable.find((r) => normalizeSite(r.site) && matches(r.site))
+    || usable.find((r) => !normalizeSite(r.site))
+    || null;
+}
+
+function normalizeSite(site) {
+  return (site || '').trim().toLowerCase()
+    .replace(/^[a-z]+:\/\//, '').replace(/[/:].*$/, '').replace(/^www\./, '');
+}
+
+// Runs inside the page, so it must not use anything from this file.
+function findHref(selector) {
+  let el;
+  try {
+    el = document.querySelector(selector);
+  } catch {
+    return { error: `"${selector}" is not a valid CSS selector.` };
+  }
+  if (!el) return { error: `Nothing on this page matches "${selector}".` };
+  const link = el.matches('a[href], area[href]') ? el
+    : el.closest('a[href]') || el.querySelector('a[href]');
+  if (link) return { href: link.href };
+  const raw = el.getAttribute('href') || el.dataset.href || el.dataset.url;
+  if (raw) return { href: new URL(raw, document.baseURI).href };
+  return { error: `"${selector}" matched a <${el.tagName.toLowerCase()}> with no link in or around it.` };
+}
 
 async function run(url) {
   if (!isWebUrl(url)) {
