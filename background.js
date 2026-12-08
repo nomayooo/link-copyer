@@ -1,0 +1,232 @@
+// Link Copyer: open a link in a background tab, let the browser follow every
+// redirect (and pass any Cloudflare check), then copy where it ends up.
+
+const SETTLE_MS = 3000;   // URL must stay unchanged this long after the page loads
+const TIMEOUT_MS = 20000; // give up waiting after this and copy the last URL seen
+const POLL_MS = 250;
+
+// Titles of Cloudflare "checking your browser" pages. While one of these is
+// showing, the URL looks stable but the real redirect hasn't happened yet.
+const CHALLENGE_TITLES = [
+  /just a moment/i,
+  /attention required/i,
+  /checking your browser/i,
+  /one more step/i,
+  /un instant/i,
+  /einen moment/i,
+  /un momento/i,
+  /um momento/i,
+  /een moment/i,
+];
+
+const MENU_ID = 'copy-final-url';
+const jobs = new Set();
+
+const isWebUrl = (url) => /^https?:\/\//i.test(url || '');
+
+// ---- Entry points ----------------------------------------------------------
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: MENU_ID, title: 'Copy final URL', contexts: ['link'] });
+  });
+});
+
+chrome.contextMenus.onClicked.addListener((info) => {
+  if (info.menuItemId === MENU_ID) run(info.linkUrl);
+});
+
+chrome.action.onClicked.addListener((tab) => run(tab.url));
+
+async function run(url) {
+  if (!isWebUrl(url)) {
+    notify('Not a web link', String(url || 'No address found'));
+    return;
+  }
+  updateBadge(1);
+  try {
+    const result = await resolveFinalUrl(url);
+    await copyToClipboard(result.url);
+    notify(titleFor(result, url), result.url);
+  } catch (err) {
+    notify('Could not copy final URL', String(err?.message || err));
+  } finally {
+    updateBadge(-1);
+  }
+}
+
+function titleFor(result, startUrl) {
+  switch (result.reason) {
+    case 'download': return 'Download URL copied (download cancelled)';
+    case 'timeout':  return 'Copied last URL (page still changing after 20 s)';
+    case 'closed':   return 'Copied last URL (the page closed itself)';
+    default:
+      return result.url === startUrl ? 'Copied (link did not redirect)' : 'Final URL copied';
+  }
+}
+
+// ---- Resolving -------------------------------------------------------------
+
+// Resolves to { url, reason } where reason is 'settled', 'timeout',
+// 'download' or 'closed'.
+async function resolveFinalUrl(startUrl) {
+  const now = Date.now();
+  const job = {
+    startUrl,
+    url: startUrl,
+    tabs: new Set(),        // every tab this job opened or that was opened from it
+    current: null,          // the tab being followed
+    seen: new Set([startUrl]), // every URL the chain touched (for matching downloads)
+    started: now,
+    quietSince: now,
+    done: false,
+  };
+
+  const result = new Promise((resolve) => {
+    job.finish = (reason, url = job.url) => {
+      if (job.done) return;
+      job.done = true;
+      clearInterval(job.timer);
+      jobs.delete(job);
+      for (const id of job.tabs) chrome.tabs.remove(id).catch(() => {});
+      resolve({ url, reason });
+    };
+  });
+
+  jobs.add(job);
+  try {
+    const tab = await chrome.tabs.create({ url: startUrl, active: false });
+    job.tabs.add(tab.id);
+    if (job.current === null) job.current = tab.id;
+  } catch (err) {
+    jobs.delete(job);
+    throw err;
+  }
+  if (!job.done) job.timer = setInterval(() => poll(job), POLL_MS);
+  return result;
+}
+
+async function poll(job) {
+  if (job.done) return;
+  const now = Date.now();
+
+  let tab = null;
+  try { tab = await chrome.tabs.get(job.current); } catch { /* tab gone */ }
+  if (job.done) return;
+  if (!tab) {
+    // onRemoved normally handles this; this is a fallback.
+    job.tabs.delete(job.current);
+    const next = [...job.tabs].pop();
+    if (next === undefined) return job.finish('closed');
+    job.current = next;
+    job.quietSince = now;
+    return;
+  }
+
+  if (isWebUrl(tab.url) && tab.url !== job.url) {
+    job.url = tab.url;
+    job.seen.add(tab.url);
+    job.quietSince = now;
+  }
+  if (tab.status !== 'complete' || isChallengePage(tab)) job.quietSince = now;
+
+  if (now - job.quietSince >= SETTLE_MS) return job.finish('settled');
+  if (now - job.started >= TIMEOUT_MS) return job.finish('timeout');
+}
+
+function isChallengePage(tab) {
+  if (/\/cdn-cgi\/challenge-platform\/|[?&]__cf_chl_/i.test(tab.url || '')) return true;
+  return CHALLENGE_TITLES.some((re) => re.test(tab.title || ''));
+}
+
+function jobForTab(tabId) {
+  for (const job of jobs) if (job.tabs.has(tabId)) return job;
+  return null;
+}
+
+// Record every URL the chain navigates to, including server redirect hops
+// that never show up as the tab's address.
+chrome.webNavigation.onBeforeNavigate.addListener((d) => {
+  if (d.frameId === 0) jobForTab(d.tabId)?.seen.add(d.url);
+});
+chrome.webNavigation.onCommitted.addListener((d) => {
+  if (d.frameId === 0) jobForTab(d.tabId)?.seen.add(d.url);
+});
+
+// The page opened a new tab or popup (window.open, target=_blank): follow it.
+chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+  const job = jobForTab(d.sourceTabId);
+  if (!job || job.done) return;
+  job.tabs.add(d.tabId);
+  job.current = d.tabId;
+  if (isWebUrl(d.url)) {
+    job.url = d.url;
+    job.seen.add(d.url);
+  }
+  job.quietSince = Date.now();
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const job = jobForTab(tabId);
+  if (!job || job.done) return;
+  job.tabs.delete(tabId);
+  if (job.current !== tabId) return;
+  const next = [...job.tabs].pop();
+  if (next === undefined) return job.finish('closed');
+  job.current = next;
+  job.quietSince = Date.now();
+});
+
+// The chain ended in a file: copy the download's address and cancel it.
+chrome.downloads.onCreated.addListener((item) => {
+  const job = [...jobs].reverse().find((j) => !j.done && downloadBelongsTo(item, j));
+  if (!job) return;
+  chrome.downloads.cancel(item.id)
+    .then(() => chrome.downloads.erase({ id: item.id }))
+    .catch(() => {});
+  job.finish('download', item.finalUrl || item.url);
+});
+
+function downloadBelongsTo(item, job) {
+  if (job.seen.has(item.url) || job.seen.has(item.finalUrl)) return true;
+  if (!item.referrer) return false;
+  if (job.seen.has(item.referrer)) return true;
+  try {
+    const ref = new URL(item.referrer).origin;
+    return [...job.seen].some((u) => { try { return new URL(u).origin === ref; } catch { return false; } });
+  } catch {
+    return false;
+  }
+}
+
+// ---- Clipboard, notifications, badge ---------------------------------------
+
+async function copyToClipboard(text) {
+  try {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['CLIPBOARD'],
+      justification: 'Copy the resolved URL to the clipboard',
+    });
+  } catch (err) {
+    if (!/single offscreen/i.test(err?.message || '')) throw err;
+  }
+  const reply = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'copy', text });
+  if (!reply?.ok) throw new Error('The browser refused to write to the clipboard');
+}
+
+function notify(title, message) {
+  chrome.notifications.create({
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title,
+    message: message.length > 300 ? message.slice(0, 297) + '...' : message,
+  });
+}
+
+let active = 0;
+function updateBadge(delta) {
+  active = Math.max(0, active + delta);
+  chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
+  chrome.action.setBadgeText({ text: active ? '…' : '' });
+}

@@ -1,0 +1,63 @@
+# Link Copyer
+
+A small Edge/Chrome extension that copies the **final** address a link leads
+to after its redirects, shorteners, link gates or Cloudflare checks.
+
+Your own browser does the work: the extension opens the link in a background
+tab, waits until the address stops changing, copies it, and closes the tab.
+It needs no FlareSolverr or other server.
+
+## Install (Edge)
+
+1. Download this folder (or clone the repository).
+2. Open `edge://extensions`.
+3. Turn on **Developer mode** (bottom left).
+4. Click **Load unpacked** and pick the folder that contains `manifest.json`.
+
+In Chrome, use `chrome://extensions` and the same steps (Developer mode is at
+the top right).
+
+## Use
+
+- **Right-click a link → Copy final URL.**
+- **Click the toolbar button** to do the same for the current tab's address.
+
+The button shows `…` while a link is being resolved. When it's done, a
+notification shows what was copied:
+
+| Notification | Meaning |
+| --- | --- |
+| Final URL copied | The link redirected and settled on a page. |
+| Copied (link did not redirect) | The link already was the final address. |
+| Download URL copied (download cancelled) | The chain ended in a file. Its address was copied and the download was stopped. |
+| Copied last URL (page still changing after 20 s) | The page kept redirecting. The last address it reached was copied. |
+| Copied last URL (the page closed itself) | The page closed its own tab. |
+
+## How it decides the link is "final"
+
+- The page has finished loading and its address has not changed for **3
+  seconds**. This catches delayed and JavaScript redirects.
+- While a Cloudflare "Just a moment..." page is showing, it keeps waiting.
+- If the page opens a new tab or popup, the extension follows that one.
+- After **20 seconds** it stops and copies the last address it saw.
+
+You can change the timings at the top of `background.js` (`SETTLE_MS` and
+`TIMEOUT_MS`), then click the reload icon on the extension's card.
+
+## Limits
+
+- If a Cloudflare check asks you to tick a box, nobody can tick it in a hidden
+  tab, so you get the challenge page's address after 20 seconds. Open the link
+  normally once to pass the check, then try again.
+- Link gates that need you to click a button ("Continue", "Get link") stop at
+  that page, since nothing clicks it.
+- Sites that open a popup with no click are usually stopped by the browser's
+  popup blocker, so that popup isn't followed.
+
+## Files
+
+- `manifest.json`: extension manifest (Manifest V3).
+- `background.js`: the context menu, the redirect tracking and the downloads handling.
+- `offscreen.html`, `offscreen.js`: a hidden page for writing to the clipboard,
+  which Manifest V3 requires.
+- `icons/`: toolbar and notification icons.

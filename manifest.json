@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Link Copyer",
+  "version": "1.0.0",
+  "description": "Right-click a link to follow its redirects (Cloudflare checks included) and copy the final URL.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "contextMenus",
+    "tabs",
+    "webNavigation",
+    "downloads",
+    "offscreen",
+    "clipboardWrite",
+    "notifications"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Copy final URL of this tab's link",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
