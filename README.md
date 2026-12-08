@@ -52,10 +52,13 @@ element and won't give it to an extension by default. Open
 the pencil next to *Find the link on this page...*, and press Ctrl+Shift+C or
 any other keys. If you chose a key you'd rather not lose, pick another.
 
-The button shows `…` while a link is being resolved. When it's done, a
-notification shows what was copied:
+While a link is being resolved, a box in the bottom-right corner of the page
+says **Finding final URL…** (and the toolbar button shows `…`). When it's
+done, the box shows what was copied. Click it to close it early. On pages
+where the extension can't show the box, such as `edge://` pages, a Windows
+notification is shown instead:
 
-| Notification | Meaning |
+| Message | Meaning |
 | --- | --- |
 | Final URL copied | The link redirected and settled on a page. |
 | Copied (link did not redirect) | The link already was the final address. |

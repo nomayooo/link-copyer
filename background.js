@@ -49,11 +49,11 @@ chrome.notifications.onClicked.addListener((id) => {
   if (id === SHORTCUT_NOTICE_ID) chrome.runtime.openOptionsPage();
 });
 
-chrome.contextMenus.onClicked.addListener((info) => {
-  if (info.menuItemId === MENU_ID) run(info.linkUrl);
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === MENU_ID) run(info.linkUrl, tab);
 });
 
-chrome.action.onClicked.addListener((tab) => run(tab.url));
+chrome.action.onClicked.addListener((tab) => run(tab.url, tab));
 
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (command !== 'copy-final-url-from-page') return;
@@ -65,13 +65,13 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 
 async function runFromSelector(tab) {
   if (!tab?.id || !isWebUrl(tab.url)) {
-    notify('Nothing to copy here', 'The shortcut works on web pages only.');
+    notify('Nothing to copy here', 'The shortcut works on web pages only.', tab, 'error');
     return;
   }
   const rule = await ruleFor(tab.url);
   if (!rule) {
     notify('No CSS selector for this site',
-      `Add one for ${new URL(tab.url).hostname} in the extension's options.`);
+      `Add one for ${new URL(tab.url).hostname} in the extension's options.`, tab, 'error');
     return;
   }
   let found;
@@ -83,14 +83,14 @@ async function runFromSelector(tab) {
     });
     found = res?.result;
   } catch (err) {
-    notify('Could not read this page', String(err?.message || err));
+    notify('Could not read this page', String(err?.message || err), tab, 'error');
     return;
   }
   if (!found?.href) {
-    notify('Selector found no link', found?.error || 'No result from the page.');
+    notify('Selector found no link', found?.error || 'No result from the page.', tab, 'error');
     return;
   }
-  run(found.href);
+  await run(found.href, tab);
 }
 
 // The first rule whose site matches the page wins; a rule with no site
@@ -130,18 +130,20 @@ function findHref(selector) {
   return { error: `"${selector}" matched a <${el.tagName.toLowerCase()}> with no link in or around it.` };
 }
 
-async function run(url) {
+// tab: the tab the user acted in, where the progress and result are shown.
+async function run(url, tab) {
   if (!isWebUrl(url)) {
-    notify('Not a web link', String(url || 'No address found'));
+    notify('Not a web link', String(url || 'No address found'), tab, 'error');
     return;
   }
   updateBadge(1);
+  showToast(tab, 'busy', 'Finding final URL…', url);
   try {
     const result = await resolveFinalUrl(url);
     await copyToClipboard(result.url);
-    notify(titleFor(result, url), result.url);
+    notify(titleFor(result, url), result.url, tab, result.reason === 'timeout' ? 'warn' : 'ok');
   } catch (err) {
-    notify('Could not copy final URL', String(err?.message || err));
+    notify('Could not copy final URL', String(err?.message || err), tab, 'error');
   } finally {
     updateBadge(-1);
   }
@@ -328,13 +330,66 @@ async function copyToClipboard(text) {
   if (!reply?.ok) throw new Error('The browser refused to write to the clipboard');
 }
 
-function notify(title, message) {
+// Show the result in the page the user is on; if that page can't show it
+// (edge:// pages, the tab was closed), use a system notification instead.
+async function notify(title, message, tab, kind = 'ok') {
+  if (await showToast(tab, kind, title, message)) return;
   chrome.notifications.create({
     type: 'basic',
     iconUrl: 'icons/icon128.png',
     title,
     message: message.length > 300 ? message.slice(0, 297) + '...' : message,
   });
+}
+
+async function showToast(tab, kind, title, message) {
+  if (!tab?.id) return false;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: pageToast,
+      args: [kind, title, message],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Runs inside the page, so it must not use anything from this file.
+// kind: 'busy', 'ok', 'warn' or 'error'.
+function pageToast(kind, title, message) {
+  const ID = 'link-copyer-toast';
+  let host = document.getElementById(ID);
+  if (!host) {
+    host = document.createElement('div');
+    host.id = ID;
+    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;right:16px;bottom:16px;';
+    const root = host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      .t { box-sizing: border-box; width: 360px; max-width: calc(100vw - 32px); padding: 12px 14px 12px 16px;
+           border-radius: 10px; background: #1f2937; color: #f9fafb; cursor: pointer;
+           font: 13px/1.4 system-ui, "Segoe UI", sans-serif; box-shadow: 0 8px 24px rgba(0,0,0,.35);
+           border-left: 4px solid #2563eb; animation: in .15s ease-out; }
+      .t.ok { border-left-color: #16a34a; } .t.warn { border-left-color: #d97706; } .t.error { border-left-color: #dc2626; }
+      .title { font-weight: 600; margin-bottom: 2px; }
+      .msg { color: #d1d5db; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 3;
+             -webkit-box-orient: vertical; overflow: hidden; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+      @keyframes in { from { opacity: 0; transform: translateY(8px); } }`);
+    root.adoptedStyleSheets = [sheet];
+    root.innerHTML = '<div class="t" title="Click to close"><div class="title"></div><div class="msg"></div></div>';
+    root.querySelector('.t').addEventListener('click', () => host.remove());
+    document.documentElement.append(host);
+  }
+  const root = host.shadowRoot;
+  root.querySelector('.t').className = 't ' + kind;
+  root.querySelector('.title').textContent = title;
+  root.querySelector('.msg').textContent = message;
+  clearTimeout(window.__linkCopyerToastTimer);
+  if (kind !== 'busy') {
+    window.__linkCopyerToastTimer = setTimeout(() => host.remove(), kind === 'ok' ? 4000 : 7000);
+  }
 }
 
 let active = 0;
